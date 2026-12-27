@@ -24,6 +24,10 @@ import type {
   RunbookSearchHit,
   SaaSEntitlement,
   ScimBulkPayload,
+  ScimConnectorDeprovisionInput,
+  ScimConnectorDeprovisionResult,
+  ScimConnectorSyncPreviewInput,
+  ScimConnectorSyncPreviewResult,
   SeedSummary,
   ServiceCheck,
   TelemetryAlert,
@@ -341,4 +345,24 @@ export async function fetchPrometheusMetrics(): Promise<string> {
     throw new ApiClientError('Failed to fetch Prometheus metrics', response.status);
   }
   return response.text();
+}
+
+export function previewScimConnectorSync(
+  actor: ActorContext,
+  payload: ScimConnectorSyncPreviewInput,
+): Promise<ScimConnectorSyncPreviewResult> {
+  return requestJson<ScimConnectorSyncPreviewResult>('/api/v1/connectors/scim/sync/preview', actor, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deprovisionScimConnectorUser(
+  actor: ActorContext,
+  payload: ScimConnectorDeprovisionInput,
+): Promise<ScimConnectorDeprovisionResult> {
+  return requestJson<ScimConnectorDeprovisionResult>('/api/v1/connectors/scim/deprovision', actor, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

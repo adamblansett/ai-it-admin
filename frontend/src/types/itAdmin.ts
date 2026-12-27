@@ -421,3 +421,76 @@ export interface WebhookTestResult {
   headers_preview: Record<string, string>;
   payload_preview: Record<string, unknown>;
 }
+
+export interface ScimConnectorUser {
+  scim_id: string;
+  user_name: string;
+  email: string;
+  display_name: string;
+  active: boolean;
+  department: string | null;
+  title: string | null;
+  groups: string[];
+  provider: 'okta' | 'entra_id';
+}
+
+export interface ScimConnectorGroup {
+  scim_id: string;
+  display_name: string;
+  members: string[];
+  provider: 'okta' | 'entra_id';
+}
+
+export interface ScimConnectorDiffItem {
+  action: string;
+  resource_type: 'User' | 'Group';
+  target: string;
+  details: Record<string, unknown>;
+  requires_hitl: boolean;
+}
+
+export interface ScimConnectorSyncPreviewInput {
+  provider: 'okta' | 'entra_id';
+  base_url: string;
+  auth_token: string;
+  auth_scheme?: 'Bearer' | 'SSWS';
+  page_size?: number;
+}
+
+export interface ScimConnectorSyncPreviewResult {
+  provider: 'okta' | 'entra_id';
+  base_url: string;
+  dry_run: boolean;
+  users_fetched: number;
+  groups_fetched: number;
+  pages_fetched: number;
+  users: ScimConnectorUser[];
+  groups: ScimConnectorGroup[];
+  diff: ScimConnectorDiffItem[];
+  deprovision_candidates: string[];
+}
+
+export interface ScimConnectorDeprovisionInput {
+  provider: 'okta' | 'entra_id';
+  base_url: string;
+  auth_token: string;
+  auth_scheme?: 'Bearer' | 'SSWS';
+  scim_user_id: string;
+  user_email: string;
+  mode: 'deactivate' | 'delete';
+  dry_run: boolean;
+  approval_id?: string | null;
+}
+
+export interface ScimConnectorDeprovisionResult {
+  provider: 'okta' | 'entra_id';
+  scim_user_id: string;
+  user_email: string;
+  method: 'PATCH' | 'DELETE';
+  endpoint: string;
+  status_code: number;
+  approval_id: string | null;
+  dry_run: boolean;
+  executed: boolean;
+  payload: Record<string, unknown> | null;
+}

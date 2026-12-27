@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     webhook_secret: str = ""
     redis_url: str = ""
 
+    celery_broker_url: str = ""
+    celery_result_backend: str = ""
+    celery_task_always_eager: bool = True
+    task_execution_mode: Literal["inline", "celery"] = "inline"
+
+    scim_allowed_idp_hosts: str = ""
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
@@ -57,6 +64,14 @@ class Settings(BaseSettings):
     @property
     def llm_fallback_list(self) -> list[str]:
         return [p.strip().lower() for p in self.llm_fallback_providers.split(",") if p.strip()]
+
+    @property
+    def scim_allowed_idp_host_list(self) -> tuple[str, ...]:
+        return tuple(
+            host.strip().lower()
+            for host in self.scim_allowed_idp_hosts.split(",")
+            if host.strip()
+        )
 
 
 @lru_cache(maxsize=1)

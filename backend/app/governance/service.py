@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Actor
@@ -78,40 +79,50 @@ async def record_audit_event(
     details: dict[str, Any] | None = None,
 ) -> AuditEvent:
     """Append an immutable SHA-256 hash-chained event to the operational audit log."""
-    async with _get_audit_lock():
-        stmt = select(AuditEvent).order_by(AuditEvent.sequence_no.desc()).limit(1)
-        latest = (await db.execute(stmt)).scalar_one_or_none()
+    clean_details = details or {}
+    last_exc: IntegrityError | None = None
+    for attempt in range(8):
+        async with _get_audit_lock():
+            stmt = select(AuditEvent).order_by(AuditEvent.sequence_no.desc()).limit(1)
+            latest = (await db.execute(stmt)).scalar_one_or_none()
 
-        next_seq = (latest.sequence_no + 1) if latest is not None else 1
-        prev_hash = latest.event_hash if latest is not None else "GENESIS"
-        clean_details = details or {}
+            next_seq = (latest.sequence_no + 1) if latest is not None else 1
+            prev_hash = latest.event_hash if latest is not None else "GENESIS"
 
-        event_hash = compute_event_hash(
-            sequence_no=next_seq,
-            event_type=event_type,
-            actor_email=actor.email,
-            actor_role=actor.role,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            action=action,
-            details=clean_details,
-            prev_hash=prev_hash,
-        )
-        event = AuditEvent(
-            sequence_no=next_seq,
-            event_type=event_type,
-            actor_email=actor.email,
-            actor_role=actor.role,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            action=action,
-            details_json=clean_details,
-            prev_hash=prev_hash,
-            event_hash=event_hash,
-        )
-        db.add(event)
-        await db.flush()
-        return event
+            event_hash = compute_event_hash(
+                sequence_no=next_seq,
+                event_type=event_type,
+                actor_email=actor.email,
+                actor_role=actor.role,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                action=action,
+                details=clean_details,
+                prev_hash=prev_hash,
+            )
+            event = AuditEvent(
+                sequence_no=next_seq,
+                event_type=event_type,
+                actor_email=actor.email,
+                actor_role=actor.role,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                action=action,
+                details_json=clean_details,
+                prev_hash=prev_hash,
+                event_hash=event_hash,
+            )
+            try:
+                async with db.begin_nested():
+                    db.add(event)
+                    await db.flush()
+                return event
+            except IntegrityError as exc:
+                last_exc = exc
+        await asyncio.sleep(0.01 * (attempt + 1))
+
+    assert last_exc is not None
+    raise last_exc
 
 
 async def verify_audit_chain(db: AsyncSession) -> AuditChainVerifyOut:
@@ -449,6 +460,13 @@ async def decide_approval(
             draft.execution_mode = "advisory_only"
             extra_details["execution_mode"] = "advisory_only"
             extra_details["draft_status"] = draft.status
+
+    elif approval.entity_type == "scim_deprovision":
+        extra_details["scim_deprovision_authorized"] = decision == "approved"
+        if isinstance(approval.diff_preview_json, dict):
+            extra_details["provider"] = approval.diff_preview_json.get("provider")
+            extra_details["scim_user_id"] = approval.diff_preview_json.get("scim_user_id")
+            extra_details["user_email"] = approval.diff_preview_json.get("user_email")
 
     await record_audit_event(
         db,

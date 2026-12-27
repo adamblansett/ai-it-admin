@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { Check, FileCode2, ShieldAlert, UserPlus, X } from 'lucide-react';
+import { Check, Cloud, FileCode2, ShieldAlert, UserPlus, X } from 'lucide-react';
 import {
   decideApproval,
+  deprovisionScimConnectorUser,
   fetchPlanScimPayload,
   previewProvisioningPlan,
+  previewScimConnectorSync,
 } from '../api/client';
 import type {
   ActorContext,
@@ -11,6 +13,7 @@ import type {
   ProvisioningPlan,
   RoleTemplate,
   ScimBulkPayload,
+  ScimConnectorSyncPreviewResult,
 } from '../types/itAdmin';
 import { StatusBadge } from './StatusBadge';
 
@@ -45,7 +48,70 @@ export function IdentityView({
   const [scimPayloads, setScimPayloads] = useState<Record<string, ScimBulkPayload>>({});
   const [expandedScimId, setExpandedScimId] = useState<string | null>(null);
 
+  // Live Okta / Microsoft Entra ID SCIM 2.0 Connector Dry-Run Sync state
+  const [connectorProvider, setConnectorProvider] = useState<'okta' | 'entra_id'>('okta');
+  const [connectorBaseUrl, setConnectorBaseUrl] = useState('https://acme.okta.com/api/v1/scim/v2');
+  const [connectorToken, setConnectorToken] = useState('demo-scim-readonly-token');
+  const [connectorPreview, setConnectorPreview] = useState<ScimConnectorSyncPreviewResult | null>(
+    null,
+  );
+
   const canApprove = actor.role === 'it_approver' || actor.role === 'admin';
+
+  function handleConnectorProviderChange(nextProvider: 'okta' | 'entra_id') {
+    setConnectorProvider(nextProvider);
+    setConnectorBaseUrl(
+      nextProvider === 'okta'
+        ? 'https://acme.okta.com/api/v1/scim/v2'
+        : 'https://graph.microsoft.com/scim/v2',
+    );
+  }
+
+  async function handleConnectorSyncPreview(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const res = await previewScimConnectorSync(actor, {
+        provider: connectorProvider,
+        base_url: connectorBaseUrl.trim(),
+        auth_token: connectorToken.trim(),
+      });
+      setConnectorPreview(res);
+      onNotify(
+        `SCIM ${res.provider} dry-run sync fetched ${res.users_fetched} user(s) and ${res.groups_fetched} group(s) across ${res.pages_fetched} page(s).`,
+      );
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'SCIM connector sync preview failed', true);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRequestDeprovision(scimUserId: string, userEmail: string) {
+    setSubmitting(true);
+    try {
+      await deprovisionScimConnectorUser(actor, {
+        provider: connectorProvider,
+        base_url: connectorBaseUrl.trim(),
+        auth_token: connectorToken.trim(),
+        scim_user_id: scimUserId,
+        user_email: userEmail,
+        mode: 'deactivate',
+        dry_run: false,
+      });
+      onNotify(`Deprovisioned ${userEmail} on ${connectorProvider}.`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'SCIM deprovisioning requires HITL approval.',
+        true,
+      );
+      await onRefresh();
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function handleExportScim(planId: string) {
     if (expandedScimId === planId) {
@@ -256,6 +322,123 @@ export function IdentityView({
             </button>
           </div>
         </form>
+      </section>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex items-center gap-2">
+          <Cloud className="h-4 w-4 text-indigo-600" />
+          <h2 className="text-sm font-semibold text-slate-900">
+            Live Okta &amp; Entra ID SCIM 2.0 Connector (Dry-Run Sync)
+          </h2>
+        </div>
+        <p className="mt-1 text-xs text-slate-600">
+          SSRF-guarded, HTTPS-only paginated /Users and /Groups diff preview. Mutating SCIM
+          deprovisioning is blocked with HTTP 409 until IT Approver sign-off.
+        </p>
+
+        <form onSubmit={handleConnectorSyncPreview} className="mt-4 grid gap-3 sm:grid-cols-4">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700">IdP Connector</label>
+            <select
+              aria-label="IdP Connector"
+              value={connectorProvider}
+              onChange={(e) =>
+                handleConnectorProviderChange(e.target.value as 'okta' | 'entra_id')
+              }
+              className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            >
+              <option value="okta">Okta SCIM 2.0</option>
+              <option value="entra_id">Microsoft Entra ID SCIM 2.0</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] font-semibold text-slate-700">
+              SCIM 2.0 Base URL
+            </label>
+            <input
+              aria-label="SCIM Base URL"
+              type="url"
+              required
+              value={connectorBaseUrl}
+              onChange={(e) => setConnectorBaseUrl(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700">
+              Bearer / SSWS Token
+            </label>
+            <input
+              aria-label="SCIM Auth Token"
+              type="password"
+              required
+              value={connectorToken}
+              onChange={(e) => setConnectorToken(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+          </div>
+
+          <div className="sm:col-span-4">
+            <button
+              type="submit"
+              disabled={submitting || actor.role === 'viewer'}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {submitting ? 'Syncing...' : 'Run SCIM Connector Dry-Run Sync'}
+            </button>
+          </div>
+        </form>
+
+        {connectorPreview && (
+          <div className="mt-4 space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-indigo-950">
+                Dry-Run Sync Preview ({connectorPreview.provider}) ·{' '}
+                {connectorPreview.users_fetched} user(s), {connectorPreview.groups_fetched} group(s)
+                across {connectorPreview.pages_fetched} page(s)
+              </p>
+              <StatusBadge value={connectorPreview.dry_run ? 'dry_run' : 'live'} />
+            </div>
+
+            <div className="space-y-1.5">
+              {connectorPreview.diff.map((item, idx) => (
+                <div
+                  key={`${item.action}-${item.target}-${idx}`}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                    item.requires_hitl
+                      ? 'border-rose-200 bg-rose-50 text-rose-900'
+                      : 'border-slate-200 bg-white text-slate-800'
+                  }`}
+                >
+                  <div>
+                    <span className="font-mono font-semibold">{item.action}</span> ·{' '}
+                    <span>{item.target}</span>
+                    {item.requires_hitl && (
+                      <span className="ml-2 rounded bg-rose-200 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
+                        HITL Required
+                      </span>
+                    )}
+                  </div>
+                  {item.action === 'deprovision_remote_required' &&
+                    typeof item.details.scim_id === 'string' && (
+                      <button
+                        type="button"
+                        disabled={submitting || actor.role === 'viewer'}
+                        onClick={() =>
+                          handleRequestDeprovision(String(item.details.scim_id), item.target)
+                        }
+                        className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                      >
+                        Request Deprovision (HITL)
+                      </button>
+                    )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="space-y-3">
